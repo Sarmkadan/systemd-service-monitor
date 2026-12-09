@@ -1,5 +1,7 @@
 #nullable enable
 
+using System.ComponentModel;
+using SystemdServiceMonitor.Exceptions;
 using SystemdServiceMonitor.Models;
 
 namespace SystemdServiceMonitor.Utilities;
@@ -33,6 +35,11 @@ public static class ServiceHealthChecker
     private const int MaxReliabilityDeductionFromRestarts = 50;
     private const int ReliabilityDeductionForFailedState = 50;
     private const int ReliabilityDeductionForInactiveAutoStart = 25;
+
+    // Constants for live health probes
+    private const string SystemctlExecutable = "systemctl";
+    private const string SystemctlIsActiveVerb = "is-active";
+    private static readonly TimeSpan DefaultProbeTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Evaluates the health of a service based on its current state and history.
@@ -204,6 +211,75 @@ public static class ServiceHealthChecker
             baseReliability -= ReliabilityDeductionForInactiveAutoStart;
 
         return Math.Max(0, baseReliability);
+    }
+
+    /// <summary>
+    /// Probes a systemd unit live via <c>systemctl is-active</c>.
+    /// Launch failures, non-zero exit codes and timeouts never propagate: they are reported as an
+    /// Unhealthy result carrying the reason. Cancellation is still propagated as <see cref="OperationCanceledException"/>.
+    /// </summary>
+    /// <param name="unitName">The unit to probe, e.g. "nginx.service".</param>
+    /// <param name="processRunner">Runner used to launch <c>systemctl</c>.</param>
+    /// <param name="timeout">Maximum time to wait for <c>systemctl</c>; defaults to 5 seconds.</param>
+    /// <param name="cancellationToken">Cancels the probe.</param>
+    public static async Task<ServiceHealthProbeResult> ProbeUnitHealthAsync(
+        string unitName,
+        IProcessRunner processRunner,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(unitName);
+        ArgumentNullException.ThrowIfNull(processRunner);
+
+        try
+        {
+            await RunSystemctlIsActiveAsync(unitName, processRunner, timeout ?? DefaultProbeTimeout, cancellationToken);
+            return ServiceHealthProbeResult.Healthy(unitName);
+        }
+        catch (HealthCheckException ex)
+        {
+            return ServiceHealthProbeResult.Unhealthy(unitName, ex.Message);
+        }
+    }
+
+    private static async Task RunSystemctlIsActiveAsync(
+        string unitName,
+        IProcessRunner processRunner,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        ProcessResult result;
+        try
+        {
+            result = await processRunner.RunAsync(
+                SystemctlExecutable,
+                new[] { SystemctlIsActiveVerb, unitName },
+                timeout,
+                cancellationToken);
+        }
+        catch (Win32Exception ex)
+        {
+            throw new HealthCheckException(unitName, $"could not launch '{SystemctlExecutable}'", ex);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new HealthCheckException(unitName, $"could not start '{SystemctlExecutable}'", ex);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new HealthCheckException(
+                unitName,
+                $"'{SystemctlExecutable} {SystemctlIsActiveVerb}' did not finish within {timeout.TotalSeconds:0.##} seconds",
+                ex);
+        }
+
+        if (result.ExitCode != 0)
+        {
+            var state = string.IsNullOrWhiteSpace(result.StandardOutput) ? "no output" : result.StandardOutput.Trim();
+            throw new HealthCheckException(
+                unitName,
+                $"'{SystemctlExecutable} {SystemctlIsActiveVerb}' exited with code {result.ExitCode} ({state})");
+        }
     }
 }
 
