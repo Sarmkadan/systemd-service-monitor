@@ -2,6 +2,7 @@
 
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using SystemdServiceMonitor.Data.Repositories;
 using SystemdServiceMonitor.Enums;
@@ -24,7 +25,7 @@ public class ServiceMonitorServiceTests
     /// </summary>
     public ServiceMonitorServiceTests()
     {
-        _logger = Substitute.For<ILogger<ServiceMonitorService>>();
+        _logger = NullLogger<ServiceMonitorService>.Instance;
         _connectionService = Substitute.For<ISystemdConnectionService>();
         _repository = Substitute.For<IServiceRepository>();
         _service = new ServiceMonitorService(_logger, _connectionService, _repository);

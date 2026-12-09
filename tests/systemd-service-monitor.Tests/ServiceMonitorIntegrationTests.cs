@@ -86,6 +86,34 @@ public class ServiceMonitorIntegrationTests : IDisposable
     }
 
     /// <summary>
+    /// Verifies that each observed state change is logged once at information level with structured values.
+    /// </summary>
+    [Fact]
+    public async Task StartMonitoringAsync_ActiveFailedActive_LogsEachTransitionOnce()
+    {
+        // Arrange
+        var steps = new[]
+        {
+            new Step(ServiceState.Active, Cycles: 4),
+            new Step(ServiceState.Failed, Cycles: 4),
+            new Step(ServiceState.Active, Cycles: 4),
+        };
+
+        // Act
+        await RunStepsAsync(steps, PublishToRepositoryAsync);
+
+        // Assert
+        var transitions = _logger.Entries
+            .Where(e => e.Message.StartsWith($"Service {UnitName} state changed", StringComparison.Ordinal))
+            .ToList();
+        transitions.Should().HaveCount(2);
+        transitions.Should().OnlyContain(e => e.Level == LogLevel.Information);
+        transitions[0].Values!.Should().Contain(kv => kv.Key == "PreviousState" && (ServiceState)kv.Value! == ServiceState.Active);
+        transitions[0].Values!.Should().Contain(kv => kv.Key == "CurrentState" && (ServiceState)kv.Value! == ServiceState.Failed);
+        transitions[1].Values!.Should().Contain(kv => kv.Key == "CurrentState" && (ServiceState)kv.Value! == ServiceState.Active);
+    }
+
+    /// <summary>
     /// Verifies that a unit which systemd never lists keeps being polled, each cycle reports not-found,
     /// and no state is ever reported.
     /// </summary>

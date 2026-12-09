@@ -6,6 +6,7 @@ using SystemdServiceMonitor.Enums;
 using SystemdServiceMonitor.Models;
 using SystemdServiceMonitor.Integration;
 using Tmds.DBus;
+using System.Diagnostics;
 using System.Linq;
 
 namespace SystemdServiceMonitor.Services;
@@ -183,7 +184,7 @@ public class ServiceMonitorService : IServiceMonitorService
         var service = await _serviceRepository.GetByUnitNameAsync(unitName, ct);
         if (service is null)
         {
-            _logger.LogWarning("Service not found when retrieving status: {UnitName}", unitName);
+            ServiceMonitorLog.ServiceStatusNotFound(_logger, unitName);
             return null;
         }
 
@@ -204,8 +205,7 @@ public class ServiceMonitorService : IServiceMonitorService
             HealthStatus = HealthStatus.Healthy
         };
 
-        _logger.LogInformation("Retrieved status for service {UnitName}: State={State}, SubState={SubState}",
-            unitName, service.State, service.SubState);
+        ServiceMonitorLog.ServiceStatusRetrieved(_logger, unitName, service.State, service.SubState);
 
         return status;
     }
@@ -220,7 +220,7 @@ public class ServiceMonitorService : IServiceMonitorService
         {
             if (_monitoringTokens.ContainsKey(unitName))
             {
-                _logger.LogWarning("Service is already being monitored: {ServiceName}", unitName);
+                ServiceMonitorLog.MonitoringAlreadyActive(_logger, unitName);
                 return;
             }
 
@@ -228,36 +228,52 @@ public class ServiceMonitorService : IServiceMonitorService
             var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _monitoringTokens[unitName] = cts;
 
-            _logger.LogInformation("Started monitoring service: {ServiceName} (interval: {IntervalMs}ms)", unitName, intervalMs);
+            ServiceMonitorLog.MonitoringStarted(_logger, unitName, intervalMs);
 
             // No token on Task.Run: the body must always run so the cleanup below is guaranteed.
             _ = Task.Run(async () =>
             {
                 var monitoringStartTime = DateTime.UtcNow;
-                _logger.LogDebug("Monitoring task started for {ServiceName} at {StartTime}", unitName, monitoringStartTime);
+                ServiceMonitorLog.MonitoringTaskStarted(_logger, unitName, monitoringStartTime);
+
+                // Last state seen by this loop; a transition is logged when the next observed state differs.
+                ServiceState? previousState = null;
+                long cycle = 0;
 
                 while (!cts.Token.IsCancellationRequested)
                 {
                     try
                     {
-                        await GetServiceStatusAsync(unitName, cts.Token);
+                        cycle++;
+                        var cycleStart = Stopwatch.GetTimestamp();
+
+                        var status = await GetServiceStatusAsync(unitName, cts.Token);
+                        if (status is not null)
+                        {
+                            if (previousState is { } prior && prior != status.State)
+                            {
+                                ServiceMonitorLog.ServiceStateChanged(_logger, unitName, prior, status.State, status.SubState);
+                            }
+                            previousState = status.State;
+                        }
+
+                        ServiceMonitorLog.PollCycleCompleted(_logger, cycle, unitName, Stopwatch.GetElapsedTime(cycleStart).TotalMilliseconds);
                         await Task.Delay(intervalMs, cts.Token);
                     }
                     catch (OperationCanceledException)
                     {
-                        _logger.LogInformation("Monitoring task cancelled for service: {ServiceName}", unitName);
+                        ServiceMonitorLog.MonitoringTaskCancelled(_logger, unitName);
                         break;
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogError(ex, "Error during monitoring of {ServiceName}", unitName);
+                        ServiceMonitorLog.MonitoringCycleFailed(_logger, ex, unitName);
                     }
                 }
 
                 await RemoveMonitoringEntryAsync(unitName, cts);
 
-                _logger.LogInformation("Monitoring task completed for service: {ServiceName} (duration: {Duration}ms)",
-                    unitName, (DateTime.UtcNow - monitoringStartTime).TotalMilliseconds);
+                ServiceMonitorLog.MonitoringTaskCompleted(_logger, unitName, (DateTime.UtcNow - monitoringStartTime).TotalMilliseconds);
             });
         }
         finally
@@ -299,7 +315,7 @@ public class ServiceMonitorService : IServiceMonitorService
                 var wasMonitoring = _monitoringTokens.ContainsKey(unitName);
                 cts.Cancel();
                 _monitoringTokens.Remove(unitName);
-                _logger.LogInformation("Stopped monitoring service: {ServiceName}", unitName);
+                ServiceMonitorLog.MonitoringStopped(_logger, unitName);
                 if (!wasMonitoring)
                 {
                     _logger.LogWarning("Service {ServiceName} was not being monitored but stop was requested", unitName);
@@ -307,7 +323,7 @@ public class ServiceMonitorService : IServiceMonitorService
             }
             else
             {
-                _logger.LogWarning("Attempted to stop monitoring for unknown service: {ServiceName}", unitName);
+                ServiceMonitorLog.MonitoringStopIgnored(_logger, unitName);
             }
         }
         finally
