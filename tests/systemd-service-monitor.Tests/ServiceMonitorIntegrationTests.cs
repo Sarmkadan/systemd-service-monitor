@@ -108,6 +108,54 @@ public class ServiceMonitorIntegrationTests : IDisposable
     }
 
     /// <summary>
+    /// Verifies that cancelling the caller's token stops the polling loop, logs the stop as information
+    /// (not an error), stops further polling, and removes the unit from the monitored list.
+    /// </summary>
+    [Fact]
+    public async Task StartMonitoringAsync_CallerTokenCancelled_StopsLoopWithoutErrors()
+    {
+        // Arrange
+        await PublishToRepositoryAsync(ServiceState.Active);
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        await _monitor.StartMonitoringAsync(UnitName, IntervalMs, cts.Token);
+        await WaitForObservationsAsync(3);
+        cts.Cancel();
+        await WaitForLogAsync("Monitoring task completed");
+
+        // Assert
+        var settled = Observations().Count;
+        await Task.Delay(100);
+        Observations().Count.Should().Be(settled, "the loop must not poll after its token is cancelled");
+        _logger.Entries.Should().Contain(e => e.Level == LogLevel.Information && e.Message.StartsWith("Monitoring task cancelled", StringComparison.Ordinal));
+        _logger.Entries.Should().NotContain(e => e.Level == LogLevel.Error);
+        _monitor.GetMonitoredServices().Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Verifies that cancelling while the loop is parked in its polling delay exits promptly, well before the
+    /// 60 second interval would have elapsed, which shows the token reaches Task.Delay.
+    /// </summary>
+    [Fact]
+    public async Task StartMonitoringAsync_CancelledDuringDelay_ExitsWithoutWaitingForInterval()
+    {
+        // Arrange: a long interval, so after the first observation the loop sits in Task.Delay.
+        await PublishToRepositoryAsync(ServiceState.Active);
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        await _monitor.StartMonitoringAsync(UnitName, intervalMs: 60_000, ct: cts.Token);
+        await WaitForObservationsAsync(1);
+        cts.Cancel();
+        await WaitForLogAsync("Monitoring task completed");
+
+        // Assert
+        _monitor.GetMonitoredServices().Should().BeEmpty();
+        _logger.Entries.Should().NotContain(e => e.Level == LogLevel.Error);
+    }
+
+    /// <summary>
     /// Verifies that refreshing from an injected systemd client never touches the connection service.
     /// </summary>
     [Fact]
@@ -310,6 +358,22 @@ public class ServiceMonitorIntegrationTests : IDisposable
             }
         }
         return runs;
+    }
+
+    /// <summary>
+    /// Waits until the recorded log contains an entry whose message starts with the given prefix.
+    /// </summary>
+    private async Task WaitForLogAsync(string messagePrefix)
+    {
+        var deadline = DateTime.UtcNow + WaitTimeout;
+        while (!_logger.Entries.Any(e => e.Message.StartsWith(messagePrefix, StringComparison.Ordinal)))
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"No log entry starting with '{messagePrefix}' was written.");
+            }
+            await Task.Delay(IntervalMs);
+        }
     }
 
     private async Task WaitForObservationsAsync(int expectedCount)

@@ -54,11 +54,12 @@ public interface IServiceMonitorService
     Task<ServiceStatus?> GetServiceStatusAsync(string unitName, CancellationToken ct = default);
 
     /// <summary>
-    /// Monitors a service continuously at specified interval.
+    /// Monitors a service continuously at specified interval. The loop stops when <paramref name="ct"/> is
+    /// cancelled or <see cref="StopMonitoringAsync"/> is called; cancellation is not logged as an error.
     /// </summary>
     /// <param name="unitName">The name of the systemd unit.</param>
     /// <param name="intervalMs">The monitoring interval in milliseconds.</param>
-    /// <param name="ct">The cancellation token.</param>
+    /// <param name="ct">Cancelling this token stops the monitoring loop.</param>
     /// <returns>A task representing the asynchronous operation.</returns>
     Task StartMonitoringAsync(string unitName, int intervalMs = 5000, CancellationToken ct = default);
 

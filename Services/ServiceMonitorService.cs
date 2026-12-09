@@ -224,11 +224,13 @@ public class ServiceMonitorService : IServiceMonitorService
                 return;
             }
 
-            var cts = new CancellationTokenSource();
+            // Linked to the caller's token: cancelling ct or calling StopMonitoringAsync both stop the loop.
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _monitoringTokens[unitName] = cts;
 
             _logger.LogInformation("Started monitoring service: {ServiceName} (interval: {IntervalMs}ms)", unitName, intervalMs);
 
+            // No token on Task.Run: the body must always run so the cleanup below is guaranteed.
             _ = Task.Run(async () =>
             {
                 var monitoringStartTime = DateTime.UtcNow;
@@ -252,9 +254,31 @@ public class ServiceMonitorService : IServiceMonitorService
                     }
                 }
 
+                await RemoveMonitoringEntryAsync(unitName, cts);
+
                 _logger.LogInformation("Monitoring task completed for service: {ServiceName} (duration: {Duration}ms)",
                     unitName, (DateTime.UtcNow - monitoringStartTime).TotalMilliseconds);
-            }, cts.Token);
+            });
+        }
+        finally
+        {
+            _monitoringLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Removes the monitoring entry for a unit once its loop has exited on its own (caller cancellation),
+    /// so the unit can be started again. Leaves the entry alone if it was replaced by a newer monitor.
+    /// </summary>
+    private async Task RemoveMonitoringEntryAsync(string unitName, CancellationTokenSource cts)
+    {
+        await _monitoringLock.WaitAsync();
+        try
+        {
+            if (_monitoringTokens.TryGetValue(unitName, out var current) && ReferenceEquals(current, cts))
+            {
+                _monitoringTokens.Remove(unitName);
+            }
         }
         finally
         {
