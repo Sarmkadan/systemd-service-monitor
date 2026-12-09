@@ -40,13 +40,13 @@ public class SystemController : ControllerBase
     [HttpGet("health")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<ActionResult<ApiResponse<object>>> HealthCheck()
+    public async Task<ActionResult<ApiResponse<object>>> HealthCheck(CancellationToken ct)
     {
         try
         {
             // Try to retrieve basic service info to verify D-Bus connection
-            var services = await _monitorService.GetAllServicesAsync();
-            var systemResources = await _resourceService.GetSystemResourcesAsync();
+            var services = await _monitorService.GetAllServicesAsync(ct);
+            var systemResources = await _resourceService.GetSystemResourcesAsync(ct);
 
             var healthStatus = new
             {
@@ -72,6 +72,10 @@ public class SystemController : ControllerBase
                 Success = true,
                 Message = "System is healthy"
             });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -131,11 +135,11 @@ public class SystemController : ControllerBase
     [HttpGet("resources")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-    public async Task<ActionResult<ApiResponse<SystemResource>>> GetSystemResources()
+    public async Task<ActionResult<ApiResponse<SystemResource>>> GetSystemResources(CancellationToken ct)
     {
         try
         {
-            var resources = await _resourceService.GetSystemResourcesAsync();
+            var resources = await _resourceService.GetSystemResourcesAsync(ct);
 
             return Ok(new ApiResponse<SystemResource>
             {
@@ -143,6 +147,10 @@ public class SystemController : ControllerBase
                 Success = true,
                 Message = "Retrieved system resource information"
             });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -162,12 +170,12 @@ public class SystemController : ControllerBase
     [HttpGet("summary")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-    public async Task<ActionResult<ApiResponse<object>>> GetSystemSummary()
+    public async Task<ActionResult<ApiResponse<object>>> GetSystemSummary(CancellationToken ct)
     {
         try
         {
-            var services = await _monitorService.GetAllServicesAsync();
-            var resources = await _resourceService.GetSystemResourcesAsync();
+            var services = await _monitorService.GetAllServicesAsync(ct);
+            var resources = await _resourceService.GetSystemResourcesAsync(ct);
 
             var summary = new
             {
@@ -197,6 +205,10 @@ public class SystemController : ControllerBase
                 Message = "Retrieved system summary"
             });
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error retrieving system summary");
@@ -215,11 +227,11 @@ public class SystemController : ControllerBase
     [HttpGet("failed-services")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-    public async Task<ActionResult<ApiResponse<List<ServiceInfo>>>> GetFailedServices()
+    public async Task<ActionResult<ApiResponse<List<ServiceInfo>>>> GetFailedServices(CancellationToken ct)
     {
         try
         {
-            var services = await _monitorService.GetAllServicesAsync();
+            var services = await _monitorService.GetAllServicesAsync(ct);
             var failedServices = services
                 .Where(s => s.State.ToString() == "Failed" || s.RestartCount > 5)
                 .OrderByDescending(s => s.LastStopTime)
@@ -231,6 +243,10 @@ public class SystemController : ControllerBase
                 Success = true,
                 Message = $"Retrieved {failedServices.Count} failed services"
             });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -251,11 +267,12 @@ public class SystemController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<List<ServiceInfo>>>> GetProblematicServices(
+        CancellationToken ct,
         [FromQuery] int minRestarts = 3)
     {
         try
         {
-            var services = await _monitorService.GetAllServicesAsync();
+            var services = await _monitorService.GetAllServicesAsync(ct);
             var minRestartsValue = Math.Max(minRestarts, 1);
 
             var problematicServices = services
@@ -269,6 +286,10 @@ public class SystemController : ControllerBase
                 Success = true,
                 Message = $"Retrieved {problematicServices.Count} problematic services with {minRestartsValue}+ restarts"
             });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -313,12 +334,12 @@ public class SystemController : ControllerBase
     [HttpGet("diagnostics")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-    public async Task<ActionResult<ApiResponse<object>>> GetDiagnostics()
+    public async Task<ActionResult<ApiResponse<object>>> GetDiagnostics(CancellationToken ct)
     {
         try
         {
-            var services = await _monitorService.GetAllServicesAsync();
-            var resources = await _resourceService.GetSystemResourcesAsync();
+            var services = await _monitorService.GetAllServicesAsync(ct);
+            var resources = await _resourceService.GetSystemResourcesAsync(ct);
 
             var diagnostics = new
             {
@@ -351,6 +372,10 @@ public class SystemController : ControllerBase
                 Success = true,
                 Message = "Retrieved diagnostic information"
             });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
