@@ -32,6 +32,27 @@ public static class AlertExtensions
     /// <param name="services"><see cref="IServiceCollection"/> to add services to.</param>
     /// <param name="configuration"><see cref="IConfiguration"/> providing application configuration.</param>
     /// <returns>The same <see cref="IServiceCollection"/> instance for method chaining.</returns>
+    /// <example>
+    /// Typical registration in <c>Program.cs</c>:
+    /// <code>
+    /// var builder = WebApplication.CreateBuilder(args);
+    ///
+    /// builder.Services.AddAlertRulesEngine(builder.Configuration);
+    ///
+    /// var app = builder.Build();
+    /// </code>
+    /// The engine is then tuned through the <c>Alerts</c> section of <c>appsettings.json</c>:
+    /// <code language="json">
+    /// {
+    ///   "Alerts": {
+    ///     "Enabled": true,
+    ///     "StartupDelaySeconds": 10,
+    ///     "ServiceEvaluationIntervalSeconds": 30,
+    ///     "EscalationCheckIntervalSeconds": 60
+    ///   }
+    /// }
+    /// </code>
+    /// </example>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="configuration"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddAlertRulesEngine(
         this IServiceCollection services,
