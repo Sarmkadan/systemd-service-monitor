@@ -61,6 +61,42 @@ public sealed class AlertRulesEngine : IAlertRulesEngine
     private const string AnyStateChangeSummaryFormat = "Service state observed: {0}/{1}";
 
     /// <summary>
+    /// Event IDs and high-performance log delegates for the rule lifecycle. Event IDs 3001–3004 are reserved
+    /// for this engine; 2001–2012 belong to <c>ServiceMonitorLog</c>.
+    /// </summary>
+    private static class AlertRuleLog
+    {
+        public static readonly EventId RuleLoaded = new(3001, nameof(RuleLoaded));
+        public static readonly EventId RuleMatched = new(3002, nameof(RuleMatched));
+        public static readonly EventId RuleSuppressedByCooldown = new(3003, nameof(RuleSuppressedByCooldown));
+        public static readonly EventId RuleEvaluationFailed = new(3004, nameof(RuleEvaluationFailed));
+
+        public static readonly Action<ILogger, string, Guid, AlertSeverity, string, Exception?> LogRuleLoaded =
+            LoggerMessage.Define<string, Guid, AlertSeverity, string>(
+                LogLevel.Information,
+                RuleLoaded,
+                "Alert rule loaded: {RuleName} ({RuleId}) — severity: {Severity}, pattern: {ServicePattern}");
+
+        public static readonly Action<ILogger, string, Guid, AlertSeverity, string, Exception?> LogRuleMatched =
+            LoggerMessage.Define<string, Guid, AlertSeverity, string>(
+                LogLevel.Information,
+                RuleMatched,
+                "Alert rule matched on {ServiceName}: rule {RuleId} [{Severity}] {RuleName}");
+
+        public static readonly Action<ILogger, string, Guid, string, double, Exception?> LogRuleSuppressedByCooldown =
+            LoggerMessage.Define<string, Guid, string, double>(
+                LogLevel.Debug,
+                RuleSuppressedByCooldown,
+                "Alert rule suppressed by cooldown on {ServiceName}: rule {RuleId} ({RuleName}), {RemainingSeconds:F0}s remaining");
+
+        public static readonly Action<ILogger, string, Guid, string, Exception?> LogRuleEvaluationFailed =
+            LoggerMessage.Define<string, Guid, string>(
+                LogLevel.Error,
+                RuleEvaluationFailed,
+                "Alert rule evaluation failed on {ServiceName}: rule {RuleId} ({RuleName})");
+    }
+
+    /// <summary>
     /// Initializes a new instance of <see cref="AlertRulesEngine"/>.
     /// </summary>
     /// <param name="logger"><see cref="ILogger"/> instance.</param>
@@ -104,8 +140,7 @@ public sealed class AlertRulesEngine : IAlertRulesEngine
     {
         ArgumentNullException.ThrowIfNull(rule);
         _rules[rule.Id] = rule;
-        _logger.LogInformation("Alert rule registered: [{Severity}] {RuleName} ({RuleId}) — pattern: {Pattern}",
-            rule.Severity, rule.Name, rule.Id, rule.ServicePattern);
+        AlertRuleLog.LogRuleLoaded(_logger, rule.Name, rule.Id, rule.Severity, rule.ServicePattern, null);
         return Task.FromResult(rule);
     }
 
@@ -154,46 +189,69 @@ public sealed class AlertRulesEngine : IAlertRulesEngine
 
         if (!_options.Enabled) return;
 
-        var matchingRules = _rules.Values
-            .Where(r => r.IsEnabled && MatchesServicePattern(r.ServicePattern, status.UnitName))
-            .ToList();
-
-        foreach (var rule in matchingRules)
+        // Snapshot the rules so a concurrent add/remove cannot change the set mid-pass.
+        foreach (var rule in _rules.Values.ToList())
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var (conditionMet, observedValue, summary) = EvaluateCondition(rule, status);
-            var hitKey = $"{rule.Id}:{status.UnitName}";
+            if (!rule.IsEnabled) continue;
 
-            if (conditionMet)
+            // A failing rule is logged and skipped so the remaining rules still evaluate for this service.
+            try
             {
-                var hits = _consecutiveHits.AddOrUpdate(hitKey, 1, (_, n) => n + 1);
-                if (hits < rule.ConsecutiveEvaluationsRequired)
-                {
-                    _logger.LogDebug(
-                        "Rule {RuleName} matched {Hits}/{Required} consecutive evaluations for {ServiceName}",
-                        rule.Name, hits, rule.ConsecutiveEvaluationsRequired, status.UnitName);
-                    continue;
-                }
-
-                _consecutiveHits[hitKey] = 0;
-
-                if (_cooldownTracker.TryGetValue(hitKey, out var lastFired) &&
-                    UtcNow - lastFired < TimeSpan.FromMinutes(rule.CooldownMinutes))
-                {
-                    _logger.LogDebug("Rule {RuleName} is cooling down for {ServiceName}", rule.Name, status.UnitName);
-                    continue;
-                }
-
-                await OpenIncidentAsync(rule, status.UnitName, summary, observedValue, cancellationToken);
-                _cooldownTracker[hitKey] = UtcNow;
+                await EvaluateRuleAsync(rule, status, cancellationToken);
             }
-            else
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                _consecutiveHits[hitKey] = 0;
-                await AutoResolveIncidentsAsync(rule.Id, status.UnitName, cancellationToken);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                AlertRuleLog.LogRuleEvaluationFailed(_logger, status.UnitName, rule.Id, rule.Name, ex);
             }
         }
+    }
+
+    private async Task EvaluateRuleAsync(AlertRule rule, ServiceStatus status, CancellationToken cancellationToken)
+    {
+        if (!MatchesServicePattern(rule.ServicePattern, status.UnitName)) return;
+
+        var (conditionMet, observedValue, summary) = EvaluateCondition(rule, status);
+        var hitKey = $"{rule.Id}:{status.UnitName}";
+
+        if (!conditionMet)
+        {
+            _consecutiveHits[hitKey] = 0;
+            await AutoResolveIncidentsAsync(rule.Id, status.UnitName, cancellationToken);
+            return;
+        }
+
+        var hits = _consecutiveHits.AddOrUpdate(hitKey, 1, (_, n) => n + 1);
+        if (hits < rule.ConsecutiveEvaluationsRequired)
+        {
+            _logger.LogDebug(
+                "Rule {RuleName} matched {Hits}/{Required} consecutive evaluations for {ServiceName}",
+                rule.Name, hits, rule.ConsecutiveEvaluationsRequired, status.UnitName);
+            return;
+        }
+
+        _consecutiveHits[hitKey] = 0;
+        AlertRuleLog.LogRuleMatched(_logger, status.UnitName, rule.Id, rule.Severity, rule.Name, null);
+
+        if (_cooldownTracker.TryGetValue(hitKey, out var lastFired))
+        {
+            var cooldown = TimeSpan.FromMinutes(rule.CooldownMinutes);
+            var elapsed = UtcNow - lastFired;
+            if (elapsed < cooldown)
+            {
+                AlertRuleLog.LogRuleSuppressedByCooldown(
+                    _logger, status.UnitName, rule.Id, rule.Name, (cooldown - elapsed).TotalSeconds, null);
+                return;
+            }
+        }
+
+        await OpenIncidentAsync(rule, status.UnitName, summary, observedValue, cancellationToken);
+        _cooldownTracker[hitKey] = UtcNow;
     }
 
     // -------------------------------------------------------------------------

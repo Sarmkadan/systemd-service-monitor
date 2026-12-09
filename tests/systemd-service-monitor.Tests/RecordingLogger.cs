@@ -19,11 +19,13 @@ public sealed class RecordingLogger<T> : ILogger<T>
     /// <param name="Level">The log level.</param>
     /// <param name="Message">The formatted message.</param>
     /// <param name="Values">Structured values from the message template, when the call provided them.</param>
+    /// <param name="EventId">The event ID the call was logged with, or default when none was given.</param>
     public sealed record Entry(
         DateTime TimestampUtc,
         LogLevel Level,
         string Message,
-        IReadOnlyList<KeyValuePair<string, object?>>? Values);
+        IReadOnlyList<KeyValuePair<string, object?>>? Values,
+        EventId EventId = default);
 
     /// <summary>
     /// All entries in the order they were written.
@@ -40,6 +42,7 @@ public sealed class RecordingLogger<T> : ILogger<T>
             DateTime.UtcNow,
             logLevel,
             formatter(state, exception),
-            state as IReadOnlyList<KeyValuePair<string, object?>>));
+            state as IReadOnlyList<KeyValuePair<string, object?>>,
+            eventId));
     }
 }
