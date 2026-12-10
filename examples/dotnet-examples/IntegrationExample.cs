@@ -17,6 +17,7 @@ public class IntegrationExample
         services.AddSingleton<IServiceMonitorService, ServiceMonitorService>();
 
         // 3. Optional: Register other dependent services
+        services.AddSingleton<IOperationHistory, OperationHistory>();
         services.AddSingleton<IServiceControlService, ServiceControlService>();
         services.AddSingleton<IServiceLogService, ServiceLogService>();
         services.AddSingleton<IAlertRulesEngine, AlertRulesEngine>();

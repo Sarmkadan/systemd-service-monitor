@@ -17,7 +17,7 @@ public class ServiceControlService : IServiceControlService
     private readonly ILogger<ServiceControlService> _logger;
     private readonly ISystemdConnectionService _connectionService;
     private readonly SystemdOptions _options;
-    private readonly Dictionary<string, OperationResult> _lastOperations = [];
+    private readonly IOperationHistory _operationHistory;
 
     private const string SystemdServiceName = "org.freedesktop.systemd1";
     private const string SystemdServicePath = "/org/freedesktop/systemd1";
@@ -53,14 +53,17 @@ public class ServiceControlService : IServiceControlService
     public ServiceControlService(
         ILogger<ServiceControlService> logger,
         ISystemdConnectionService connectionService,
-        SystemdOptions options)
+        SystemdOptions options,
+        IOperationHistory operationHistory)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(connectionService);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(operationHistory);
         _logger = logger;
         _connectionService = connectionService;
         _options = options;
+        _operationHistory = operationHistory;
     }
 
     private async Task<ISystemdManager> GetSystemdManagerProxy()
@@ -231,7 +234,7 @@ public class ServiceControlService : IServiceControlService
 
     public async Task<OperationResult?> GetLastOperationStatusAsync(string unitName, CancellationToken ct = default)
     {
-        return _lastOperations.TryGetValue(unitName, out var result) ? result : null;
+        return _operationHistory.GetLast(unitName);
     }
 
     public async Task<BulkOperationResult> BulkRestartAsync(
@@ -249,7 +252,7 @@ public class ServiceControlService : IServiceControlService
             "Bulk restart requested for {Count} services (maxConcurrency: {Concurrency})",
             units.Count, maxConcurrency);
 
-        var semaphore = new SemaphoreSlim(maxConcurrency, maxConcurrency);
+        using var semaphore = new SemaphoreSlim(maxConcurrency, maxConcurrency);
         var results = new System.Collections.Concurrent.ConcurrentBag<OperationResult>();
 
         var tasks = units.Select(async unitName =>
@@ -322,7 +325,7 @@ public class ServiceControlService : IServiceControlService
             var result = await action();
 
             var duration = DateTime.UtcNow - startTime;
-            _lastOperations[unitName] = new OperationResult
+            _operationHistory.Record(unitName, new OperationResult
             {
                 UnitName = unitName,
                 Operation = operation,
@@ -331,7 +334,7 @@ public class ServiceControlService : IServiceControlService
                 ExitCode = result ? SuccessExitCode : FailureExitCode,
                 OperationTime = startTime,
                 DurationMs = (long)duration.TotalMilliseconds
-            };
+            });
 
             _logger.LogInformation("Operation {Operation} on {ServiceName} completed: {Success} (duration: {Duration}ms)",
                 operation, unitName, result, duration.TotalMilliseconds);
@@ -340,7 +343,7 @@ public class ServiceControlService : IServiceControlService
         catch (Exception ex)
         {
             var duration = DateTime.UtcNow - startTime;
-            _lastOperations[unitName] = new OperationResult
+            _operationHistory.Record(unitName, new OperationResult
             {
                 UnitName = unitName,
                 Operation = operation,
@@ -349,7 +352,7 @@ public class ServiceControlService : IServiceControlService
                 ExitCode = FailureExitCode,
                 OperationTime = startTime,
                 DurationMs = (long)duration.TotalMilliseconds
-            };
+            });
 
             _logger.LogError(ex, "Operation {Operation} on {ServiceName} failed after {Duration}ms",
                 operation, unitName, duration.TotalMilliseconds);

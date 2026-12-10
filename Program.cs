@@ -39,6 +39,7 @@ builder.Services.AddScoped<IServiceControlService, ServiceControlService>();
 builder.Services.AddSingleton<IServiceRepository, ServiceRepository>();
 builder.Services.AddSingleton<ILogRepository, LogRepository>();
 builder.Services.AddSingleton<IMetricRepository, MetricRepository>();
+builder.Services.AddSingleton<IOperationHistory, OperationHistory>();
 
 // Register application services from extensions
 builder.Services.AddApplicationServices();
