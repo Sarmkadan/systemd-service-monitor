@@ -58,13 +58,8 @@ public class ServiceLogService : IServiceLogService
         ArgumentException.ThrowIfNullOrWhiteSpace(unitName);
         try
         {
-            var range = to - from;
-            var allLogs = await _logRepository.GetByUnitNameAsync(unitName, _options.MaxLogEntriesPerRequest, ct);
-
-            return allLogs
-                .Where(l => l.Timestamp >= from && l.Timestamp <= to)
-                .OrderByDescending(l => l.Timestamp)
-                .ToList();
+            var logs = await _logRepository.GetByUnitInRangeAsync(unitName, from, to, _options.MaxLogEntriesPerRequest, ct);
+            return logs.ToList();
         }
         catch (Exception ex)
         {
@@ -78,8 +73,8 @@ public class ServiceLogService : IServiceLogService
         ArgumentException.ThrowIfNullOrWhiteSpace(unitName);
         try
         {
-            var allLogs = await _logRepository.GetByUnitNameAsync(unitName, _options.MaxLogEntriesPerRequest, ct);
-            return allLogs.Where(l => l.Level == level).ToList();
+            var logs = await _logRepository.GetByUnitAndLevelAsync(unitName, level, _options.MaxLogEntriesPerRequest, ct);
+            return logs.ToList();
         }
         catch (Exception ex)
         {
@@ -94,7 +89,7 @@ public class ServiceLogService : IServiceLogService
         try
         {
             limit = Math.Min(limit, _options.MaxLogEntriesPerRequest);
-            return await _logRepository.SearchAsync(searchTerm, ct);
+            return await _logRepository.SearchAsync(searchTerm, limit, ct);
         }
         catch (Exception ex)
         {

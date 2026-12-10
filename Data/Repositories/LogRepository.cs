@@ -43,6 +43,42 @@ public class LogRepository : ILogRepository
         }
     }
 
+    public async Task<IEnumerable<ServiceLog>> GetByUnitInRangeAsync(string unitName, DateTime from, DateTime to, int limit = 100, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(unitName);
+        await _lock.WaitAsync(ct);
+        try
+        {
+            return _logs.Values
+                .Where(l => l.UnitName == unitName && l.Timestamp >= from && l.Timestamp <= to)
+                .OrderByDescending(l => l.Timestamp)
+                .Take(limit)
+                .ToList();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<IEnumerable<ServiceLog>> GetByUnitAndLevelAsync(string unitName, SyslogLevel level, int limit = 100, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(unitName);
+        await _lock.WaitAsync(ct);
+        try
+        {
+            return _logs.Values
+                .Where(l => l.UnitName == unitName && l.Level == level)
+                .OrderByDescending(l => l.Timestamp)
+                .Take(limit)
+                .ToList();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public async Task<IEnumerable<ServiceLog>> GetByServiceIdAsync(Guid serviceId, int limit = 100, CancellationToken ct = default)
     {
         await _lock.WaitAsync(ct);
@@ -191,17 +227,20 @@ public class LogRepository : ILogRepository
         }
     }
 
-    public async Task<IEnumerable<ServiceLog>> SearchAsync(string searchTerm, CancellationToken ct = default)
+    public Task<IEnumerable<ServiceLog>> SearchAsync(string searchTerm, CancellationToken ct = default)
+        => SearchAsync(searchTerm, int.MaxValue, ct);
+
+    public async Task<IEnumerable<ServiceLog>> SearchAsync(string searchTerm, int limit, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(searchTerm);
         await _lock.WaitAsync(ct);
         try
         {
-            var lower = searchTerm.ToLower();
             return _logs.Values
-                .Where(l => l.Message.ToLower().Contains(lower) ||
-                    l.UnitName.ToLower().Contains(lower))
+                .Where(l => l.Message.Contains(searchTerm, StringComparison.OrdinalIgnoreCase) ||
+                    l.UnitName.Contains(searchTerm, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(l => l.Timestamp)
+                .Take(limit)
                 .ToList();
         }
         finally

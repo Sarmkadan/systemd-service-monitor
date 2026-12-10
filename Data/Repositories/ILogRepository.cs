@@ -11,6 +11,8 @@ public interface ILogRepository
 {
     Task<ServiceLog?> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<IEnumerable<ServiceLog>> GetByUnitNameAsync(string unitName, int limit = 100, CancellationToken ct = default);
+    Task<IEnumerable<ServiceLog>> GetByUnitInRangeAsync(string unitName, DateTime from, DateTime to, int limit = 100, CancellationToken ct = default);
+    Task<IEnumerable<ServiceLog>> GetByUnitAndLevelAsync(string unitName, SyslogLevel level, int limit = 100, CancellationToken ct = default);
     Task<IEnumerable<ServiceLog>> GetByServiceIdAsync(Guid serviceId, int limit = 100, CancellationToken ct = default);
     Task<IEnumerable<ServiceLog>> GetByLevelAsync(SyslogLevel level, CancellationToken ct = default);
     Task<IEnumerable<ServiceLog>> GetRecentAsync(TimeSpan timeRange, CancellationToken ct = default);
@@ -21,4 +23,5 @@ public interface ILogRepository
     Task<int> DeleteOlderThanAsync(DateTime before, CancellationToken ct = default);
     Task<int> GetCountAsync(CancellationToken ct = default);
     Task<IEnumerable<ServiceLog>> SearchAsync(string searchTerm, CancellationToken ct = default);
+    Task<IEnumerable<ServiceLog>> SearchAsync(string searchTerm, int limit, CancellationToken ct = default);
 }
