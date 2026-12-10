@@ -83,8 +83,7 @@ public class MemoryCacheProvider : IServiceCache
 
             var cacheEntryOptions = new MemoryCacheEntryOptions
             {
-                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(expiration),
-                SlidingExpiration = TimeSpan.FromSeconds(expiration / 2)
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(expiration)
             };
 
             lock (_lockObject)
@@ -124,8 +123,15 @@ public class MemoryCacheProvider : IServiceCache
         if (string.IsNullOrWhiteSpace(pattern))
             return;
 
-        // Note: IMemoryCache doesn't support pattern-based removal directly
-        // This is a limitation of in-memory caching; Redis provides this feature
+        lock (_lockObject)
+        {
+            foreach (var key in _expirationMap.Keys.Where(k => MatchesGlob(k, pattern)).ToList())
+            {
+                _cache.Remove(key);
+                _expirationMap.Remove(key);
+            }
+        }
+
         await Task.CompletedTask;
     }
 
@@ -133,12 +139,50 @@ public class MemoryCacheProvider : IServiceCache
     {
         lock (_lockObject)
         {
+            foreach (var key in _expirationMap.Keys)
+                _cache.Remove(key);
+
             _expirationMap.Clear();
         }
 
-        // There's no built-in way to clear all items, but we can reset the cache
-        // by creating a new instance (not ideal but functional)
         await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Matches a key against a glob pattern in which <c>*</c> matches any run of characters
+    /// (including none). All other characters, including <c>?</c>, match literally; comparison is ordinal.
+    /// </summary>
+    private static bool MatchesGlob(string key, string pattern)
+    {
+        int k = 0, p = 0, starIndex = -1, starKeyIndex = 0;
+
+        while (k < key.Length)
+        {
+            if (p < pattern.Length && pattern[p] == '*')
+            {
+                starIndex = p++;
+                starKeyIndex = k;
+            }
+            else if (p < pattern.Length && pattern[p] == key[k])
+            {
+                p++;
+                k++;
+            }
+            else if (starIndex >= 0)
+            {
+                p = starIndex + 1;
+                k = ++starKeyIndex;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (p < pattern.Length && pattern[p] == '*')
+            p++;
+
+        return p == pattern.Length;
     }
 
     public async Task<bool> ExistsAsync(string key)
@@ -150,13 +194,10 @@ public class MemoryCacheProvider : IServiceCache
 
         var exists = _cache.TryGetValue(key, out var cachedValue);
 
-        if (exists && cachedValue is System.Collections.DictionaryEntry entry)
+        if (exists && cachedValue is ICacheEntryBase cacheEntry && cacheEntry.IsExpired())
         {
-            if (entry.Value is ICacheEntryBase cacheEntry && cacheEntry.IsExpired())
-            {
-                await RemoveAsync(key);
-                return false;
-            }
+            await RemoveAsync(key);
+            return false;
         }
 
         return exists;
@@ -166,8 +207,12 @@ public class MemoryCacheProvider : IServiceCache
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        if (!_expirationMap.TryGetValue(key, out var expirationTicks))
-            return -1; // Key doesn't exist
+        long expirationTicks;
+        lock (_lockObject)
+        {
+            if (!_expirationMap.TryGetValue(key, out expirationTicks))
+                return -1; // Key doesn't exist
+        }
 
         var expirationTime = new DateTime(expirationTicks);
         var remainingSeconds = (long)(expirationTime - DateTime.UtcNow).TotalSeconds;
