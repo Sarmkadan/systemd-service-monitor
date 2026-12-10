@@ -29,7 +29,67 @@ public class ResourceMonitorServiceTests
     /// </summary>
     public ResourceMonitorServiceTests()
     {
-        _service = new ResourceMonitorService(_logger, _options, _connectionService, _serviceMonitorService);
+        _service = new ResourceMonitorService(_logger, _options, _connectionService, _serviceMonitorService, new ResourceMonitorState());
+    }
+
+    /// <summary>
+    /// Test double that reads cgroup files from a directory supplied by the test instead of /sys/fs/cgroup.
+    /// </summary>
+    private sealed class FakeCgroupResourceMonitorService : ResourceMonitorService
+    {
+        private readonly string _cgroupDirectory;
+
+        public FakeCgroupResourceMonitorService(
+            ILogger<ResourceMonitorService> logger,
+            SystemdOptions options,
+            ISystemdConnectionService connectionService,
+            IServiceMonitorService serviceMonitorService,
+            IResourceMonitorState state,
+            string cgroupDirectory)
+            : base(logger, options, connectionService, serviceMonitorService, state)
+        {
+            _cgroupDirectory = cgroupDirectory;
+        }
+
+        protected override string GetCgroupDirectory(string unitName) => _cgroupDirectory;
+    }
+
+    /// <summary>
+    /// Tests that CPU usage is computed when the second sample is taken by a different service instance,
+    /// as happens across HTTP requests with a scoped registration and a shared singleton state.
+    /// </summary>
+    [Fact]
+    public async Task GetServiceResourceMetricsAsync_SecondSampleFromNewInstance_ReturnsNonZeroCpuUsage()
+    {
+        // Arrange
+        var cgroupDirectory = Path.Combine(Path.GetTempPath(), $"rms-cgroup-{Guid.NewGuid():N}") + Path.DirectorySeparatorChar;
+        Directory.CreateDirectory(cgroupDirectory);
+        var cpuStatPath = Path.Combine(cgroupDirectory, "cpu.stat");
+        var unitName = "shared-cpu.service";
+        var state = new ResourceMonitorState();
+        _serviceMonitorService.GetServiceByNameAsync(unitName, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<ServiceInfo?>(new ServiceInfo { UnitName = unitName, State = ServiceState.Active, MainProcessId = 12345 }));
+
+        try
+        {
+            await File.WriteAllTextAsync(cpuStatPath, "usage_usec 1000000\nuser_usec 800000\nsystem_usec 200000\n");
+            var firstInstance = new FakeCgroupResourceMonitorService(_logger, _options, _connectionService, _serviceMonitorService, state, cgroupDirectory);
+            await firstInstance.GetServiceResourceMetricsAsync(unitName);
+
+            await Task.Delay(100);
+            await File.WriteAllTextAsync(cpuStatPath, "usage_usec 2000000\nuser_usec 1600000\nsystem_usec 400000\n");
+            var secondInstance = new FakeCgroupResourceMonitorService(_logger, _options, _connectionService, _serviceMonitorService, state, cgroupDirectory);
+
+            // Act
+            var metrics = await secondInstance.GetServiceResourceMetricsAsync(unitName);
+
+            // Assert
+            metrics.CpuUsagePercent.Should().BeGreaterThan(0);
+        }
+        finally
+        {
+            Directory.Delete(cgroupDirectory, recursive: true);
+        }
     }
 
     /// <summary>

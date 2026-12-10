@@ -18,9 +18,8 @@ public class ResourceMonitorService : IResourceMonitorService
     private readonly SystemdOptions _options;
     private readonly ISystemdConnectionService _connectionService;
     private readonly IServiceMonitorService _serviceMonitorService; // Add this
+    private readonly IResourceMonitorState _state;
     private CancellationTokenSource? _monitoringCts;
-    private readonly List<ResourceAlert> _alerts = [];
-    private readonly SemaphoreSlim _alertLock = new(1, 1);
 
     // For CPU usage calculation (system-wide)
     private ulong _lastTotalCpuTime;
@@ -30,9 +29,6 @@ public class ResourceMonitorService : IResourceMonitorService
     // For disk IOPS calculation
     private ulong _lastTotalDiskOps;
     private DateTime? _lastDiskStatsTime;
-
-    // Per-service CPU usage calculation
-    private readonly Dictionary<string, (ulong LastCpuTime, DateTime LastMeasurementTime)> _lastServiceCpuStats = new();
 
     // Proc filesystem paths
     private const string ProcUptimePath = "/proc/uptime";
@@ -85,16 +81,18 @@ public class ResourceMonitorService : IResourceMonitorService
     private const decimal ZeroPercent = 0m;
     private const decimal HundredPercent = 100m;
 
-    public ResourceMonitorService(ILogger<ResourceMonitorService> logger, SystemdOptions options, ISystemdConnectionService connectionService, IServiceMonitorService serviceMonitorService)
+    public ResourceMonitorService(ILogger<ResourceMonitorService> logger, SystemdOptions options, ISystemdConnectionService connectionService, IServiceMonitorService serviceMonitorService, IResourceMonitorState state)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(connectionService);
         ArgumentNullException.ThrowIfNull(serviceMonitorService);
+        ArgumentNullException.ThrowIfNull(state);
         _logger = logger;
         _options = options;
         _connectionService = connectionService;
         _serviceMonitorService = serviceMonitorService;
+        _state = state;
     }
 
     public async Task<SystemResource> GetSystemResourcesAsync(CancellationToken ct = default)
@@ -284,6 +282,16 @@ public class ResourceMonitorService : IResourceMonitorService
         return 0;
     }
 
+    /// <summary>
+    /// Gets the cgroup directory that holds the CPU and memory accounting files for a unit.
+    /// </summary>
+    /// <param name="unitName">systemd unit name, for example <c>nginx.service</c>.</param>
+    /// <returns>A path ending in a directory separator. The directory may not exist, in which case no CPU or memory data is read.</returns>
+    protected virtual string GetCgroupDirectory(string unitName)
+    {
+        return $"{CgroupSystemSlicePath}{unitName}/";
+    }
+
     public async Task<decimal> GetServiceCpuUsageAsync(string unitName, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(unitName);
@@ -343,7 +351,7 @@ public class ResourceMonitorService : IResourceMonitorService
 
             // Cgroup path for systemd services
             // Example: /sys/fs/cgroup/system.slice/nginx.service/
-            string cgroupPath = $"{CgroupSystemSlicePath}{unitName}/";
+            string cgroupPath = GetCgroupDirectory(unitName);
 
             // Memory Usage from cgroup
             string memoryUsagePath = Path.Combine(cgroupPath, MemoryCurrentFile); // For cgroup v2
@@ -386,7 +394,7 @@ public class ResourceMonitorService : IResourceMonitorService
 
             if (currentServiceCpuTime > 0)
             {
-                if (_lastServiceCpuStats.TryGetValue(unitName, out var lastStats))
+                if (_state.ServiceCpuSamples.TryGetValue(unitName, out var lastStats))
                 {
                     ulong lastCpuTime = lastStats.LastCpuTime;
                     DateTime lastMeasurementTime = lastStats.LastMeasurementTime;
@@ -412,7 +420,7 @@ public class ResourceMonitorService : IResourceMonitorService
                         }
                     }
                 }
-                _lastServiceCpuStats[unitName] = (currentServiceCpuTime, DateTime.UtcNow);
+                _state.ServiceCpuSamples[unitName] = (currentServiceCpuTime, DateTime.UtcNow);
             }
 
 
@@ -547,37 +555,37 @@ public class ResourceMonitorService : IResourceMonitorService
 
     public async Task<IEnumerable<ResourceAlert>> GetResourceAlertsAsync(CancellationToken ct = default)
     {
-        await _alertLock.WaitAsync(ct);
+        await _state.AlertLock.WaitAsync(ct);
         try
         {
-            return _alerts.ToList();
+            return _state.Alerts.ToList();
         }
         finally
         {
-            _alertLock.Release();
+            _state.AlertLock.Release();
         }
     }
 
     private async Task AddAlertAsync(ResourceAlert alert)
     {
-        await _alertLock.WaitAsync();
+        await _state.AlertLock.WaitAsync();
         try
         {
             // Avoid duplicate alerts within 5 minutes
-            var recentAlert = _alerts.FirstOrDefault(a =>
+            var recentAlert = _state.Alerts.FirstOrDefault(a =>
                 a.UnitName == alert.UnitName &&
                 a.AlertType == alert.AlertType &&
                 a.AlertTime > DateTime.UtcNow.AddMinutes(-DuplicateAlertWindowMinutes));
 
             if (recentAlert is null)
             {
-                _alerts.Add(alert);
+                _state.Alerts.Add(alert);
                 _logger.LogWarning("Resource alert: {Message}", alert.Message);
             }
         }
         finally
         {
-            _alertLock.Release();
+            _state.AlertLock.Release();
         }
     }
 }

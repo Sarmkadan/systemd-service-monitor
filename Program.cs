@@ -40,6 +40,7 @@ builder.Services.AddSingleton<IServiceRepository, ServiceRepository>();
 builder.Services.AddSingleton<ILogRepository, LogRepository>();
 builder.Services.AddSingleton<IMetricRepository, MetricRepository>();
 builder.Services.AddSingleton<IOperationHistory, OperationHistory>();
+builder.Services.AddSingleton<IResourceMonitorState, ResourceMonitorState>();
 
 // Register application services from extensions
 builder.Services.AddApplicationServices();
