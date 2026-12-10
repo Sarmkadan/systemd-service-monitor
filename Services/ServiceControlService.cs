@@ -23,8 +23,9 @@ public class ServiceControlService : IServiceControlService
     private const string SystemdServicePath = "/org/freedesktop/systemd1";
     private const string SystemdUnitInterface = "org.freedesktop.systemd1.Unit";
     private const string ReplaceMode = "replace";
-    private const string SigtermSignal = "SIGTERM";
-    private const string SigkillSignal = "SIGKILL";
+    private const string KillWhoAllProcesses = "all";
+    private const int SigtermSignal = 15;
+    private const int SigkillSignal = 9;
     private const string ActiveState = "active";
     private const string DeactivatingState = "deactivating";
     private const string ActiveStateProperty = "ActiveState";
@@ -43,6 +44,7 @@ public class ServiceControlService : IServiceControlService
     private const int SuccessExitCode = 0;
     private const int FailureExitCode = 1;
     private const int DefaultShutdownTimeoutSeconds = 30;
+    private const int SigkillConfirmTimeoutSeconds = 5;
     private const int DefaultMaxConcurrency = 3;
     private const int MinConcurrency = 1;
     private const int MaxConcurrency = 20;
@@ -178,23 +180,20 @@ public class ServiceControlService : IServiceControlService
                 unitName, timeoutSeconds);
 
             var manager = await GetSystemdManagerProxy();
-            await manager.KillUnitAsync(unitName, SigtermSignal); // Send SIGTERM for graceful shutdown
+            await manager.KillUnitAsync(unitName, KillWhoAllProcesses, SigtermSignal); // Send SIGTERM for graceful shutdown
 
             var connection = await _connectionService.DBusConnectionManager.GetConnectionAsync();
             var unitPath = await manager.GetUnitAsync(unitName);
-            var unitProxy = connection.CreateProxy<IProperties>(SystemdUnitInterface, unitPath);
+            var unitProxy = connection.CreateProxy<IProperties>(SystemdServiceName, unitPath);
 
             var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
             while (DateTime.UtcNow < deadline)
             {
                 if (ct.IsCancellationRequested) break;
 
-                var unitProperties = await unitProxy.GetAllAsync(SystemdUnitInterface);
-                if (unitProperties.TryGetValue(ActiveStateProperty, out var stateVal) &&
-                    stateVal is string state && !string.Equals(state, ActiveState, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(state, DeactivatingState, StringComparison.OrdinalIgnoreCase))
+                if (await IsUnitStoppedAsync(unitProxy))
                 {
-                    _logger.LogInformation("Service {ServiceName} stopped gracefully with state {State}", unitName, state);
+                    _logger.LogInformation("Service {ServiceName} stopped gracefully", unitName);
                     return true;
                 }
 
@@ -202,9 +201,32 @@ public class ServiceControlService : IServiceControlService
             }
 
             _logger.LogWarning("Service {ServiceName} did not stop within {TimeoutSeconds}s, sending SIGKILL", unitName, timeoutSeconds);
-            await manager.KillUnitAsync(unitName, SigkillSignal);
-            return true;
+            await manager.KillUnitAsync(unitName, KillWhoAllProcesses, SigkillSignal);
+
+            // SIGKILL is asynchronous; poll briefly so the result reflects whether the unit actually stopped.
+            var killDeadline = DateTime.UtcNow.AddSeconds(SigkillConfirmTimeoutSeconds);
+            while (DateTime.UtcNow < killDeadline)
+            {
+                if (await IsUnitStoppedAsync(unitProxy))
+                {
+                    _logger.LogWarning("Service {ServiceName} stopped after SIGKILL", unitName);
+                    return true;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(PollIntervalSeconds), ct);
+            }
+
+            _logger.LogError("Service {ServiceName} is still active after SIGKILL", unitName);
+            return false;
         }, ct);
+    }
+
+    private static async Task<bool> IsUnitStoppedAsync(IProperties unitProxy)
+    {
+        var unitProperties = await unitProxy.GetAllAsync(SystemdUnitInterface);
+        return unitProperties.TryGetValue(ActiveStateProperty, out var stateVal) &&
+               stateVal is string state && !string.Equals(state, ActiveState, StringComparison.OrdinalIgnoreCase) &&
+               !string.Equals(state, DeactivatingState, StringComparison.OrdinalIgnoreCase);
     }
 
     public async Task<OperationResult?> GetLastOperationStatusAsync(string unitName, CancellationToken ct = default)

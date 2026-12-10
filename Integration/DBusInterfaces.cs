@@ -16,7 +16,7 @@ public interface ISystemdManager : IDBusObject
     Task StopUnitAsync(string name, string mode);
     Task RestartUnitAsync(string name, string mode);
     Task ReloadUnitAsync(string name, string mode);
-    Task KillUnitAsync(string name, string signal);
+    Task KillUnitAsync(string name, string who, int signal);
     Task<(bool Success, string[] Failures)> EnableUnitFilesAsync(string[] names, bool runtime, bool force);
     Task<(bool Success, string[] Failures)> DisableUnitFilesAsync(string[] names, bool runtime);
 }
