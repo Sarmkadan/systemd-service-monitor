@@ -46,9 +46,16 @@ public sealed class SystemProcessRunner : IProcessRunner
         {
             await process.WaitForExitAsync(timeoutCts.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             KillQuietly(process);
+            await ObserveOutputAsync(stdoutTask, stderrTask);
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            KillQuietly(process);
+            await ObserveOutputAsync(stdoutTask, stderrTask);
             throw new TimeoutException(
                 $"Process '{fileName}' did not exit within {timeout.TotalSeconds:0.##} seconds.");
         }
@@ -56,6 +63,22 @@ public sealed class SystemProcessRunner : IProcessRunner
         var stdout = await stdoutTask;
         var stderr = await stderrTask;
         return new ProcessResult(process.ExitCode, stdout, stderr);
+    }
+
+    /// <summary>
+    /// Waits for the output readers after the process has been killed so their faults are observed.
+    /// Their results are discarded because the caller is already failing.
+    /// </summary>
+    private static async Task ObserveOutputAsync(Task stdoutTask, Task stderrTask)
+    {
+        try
+        {
+            await Task.WhenAll(stdoutTask, stderrTask);
+        }
+        catch (Exception)
+        {
+            // Reader faults (cancellation or broken pipe) do not replace the original exception.
+        }
     }
 
     private static void KillQuietly(Process process)
