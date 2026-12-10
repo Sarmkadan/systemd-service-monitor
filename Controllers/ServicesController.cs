@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using SystemdServiceMonitor.Models;
 using SystemdServiceMonitor.Responses;
 using SystemdServiceMonitor.Services;
+using SystemdServiceMonitor.Utilities;
 
 namespace SystemdServiceMonitor.Controllers;
 
@@ -155,47 +156,25 @@ public class ServicesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<bool>>> StartService(string serviceName)
     {
-        try
-        {
-            var result = await _controlService.StartServiceAsync(serviceName);
+        EnsureValidServiceName(serviceName);
+        var result = await _controlService.StartServiceAsync(serviceName);
 
-            if (result)
+        if (result)
+        {
+            _logger.LogInformation("Service '{ServiceName}' started successfully", serviceName);
+            return Ok(new ApiResponse<bool>
             {
-                _logger.LogInformation("Service '{ServiceName}' started successfully", serviceName);
-                return Ok(new ApiResponse<bool>
-                {
-                    Data = true,
-                    Success = true,
-                    Message = $"Service '{serviceName}' started successfully"
-                });
-            }
+                Data = true,
+                Success = true,
+                Message = $"Service '{serviceName}' started successfully"
+            });
+        }
 
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = $"Failed to start service '{serviceName}'"
-            });
-        }
-        catch (UnauthorizedAccessException ex)
+        return StatusCode(500, new ApiResponse<bool>
         {
-            _logger.LogWarning(ex, "Unauthorized attempt to start service {ServiceName}", serviceName);
-            return StatusCode(403, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Insufficient permissions to start service",
-                ErrorDetails = ex.Message
-            });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error starting service {ServiceName}", serviceName);
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Failed to start service",
-                ErrorDetails = ex.Message
-            });
-        }
+            Success = false,
+            Message = $"Failed to start service '{serviceName}'"
+        });
     }
 
     /// <summary>
@@ -207,47 +186,25 @@ public class ServicesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<bool>>> StopService(string serviceName)
     {
-        try
-        {
-            var result = await _controlService.StopServiceAsync(serviceName);
+        EnsureValidServiceName(serviceName);
+        var result = await _controlService.StopServiceAsync(serviceName);
 
-            if (result)
+        if (result)
+        {
+            _logger.LogInformation("Service '{ServiceName}' stopped successfully", serviceName);
+            return Ok(new ApiResponse<bool>
             {
-                _logger.LogInformation("Service '{ServiceName}' stopped successfully", serviceName);
-                return Ok(new ApiResponse<bool>
-                {
-                    Data = true,
-                    Success = true,
-                    Message = $"Service '{serviceName}' stopped successfully"
-                });
-            }
+                Data = true,
+                Success = true,
+                Message = $"Service '{serviceName}' stopped successfully"
+            });
+        }
 
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = $"Failed to stop service '{serviceName}'"
-            });
-        }
-        catch (UnauthorizedAccessException ex)
+        return StatusCode(500, new ApiResponse<bool>
         {
-            _logger.LogWarning(ex, "Unauthorized attempt to stop service {ServiceName}", serviceName);
-            return StatusCode(403, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Insufficient permissions to stop service",
-                ErrorDetails = ex.Message
-            });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error stopping service {ServiceName}", serviceName);
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Failed to stop service",
-                ErrorDetails = ex.Message
-            });
-        }
+            Success = false,
+            Message = $"Failed to stop service '{serviceName}'"
+        });
     }
 
     /// <summary>
@@ -259,47 +216,25 @@ public class ServicesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<bool>>> RestartService(string serviceName)
     {
-        try
-        {
-            var result = await _controlService.RestartServiceAsync(serviceName);
+        EnsureValidServiceName(serviceName);
+        var result = await _controlService.RestartServiceAsync(serviceName);
 
-            if (result)
+        if (result)
+        {
+            _logger.LogInformation("Service '{ServiceName}' restarted successfully", serviceName);
+            return Ok(new ApiResponse<bool>
             {
-                _logger.LogInformation("Service '{ServiceName}' restarted successfully", serviceName);
-                return Ok(new ApiResponse<bool>
-                {
-                    Data = true,
-                    Success = true,
-                    Message = $"Service '{serviceName}' restarted successfully"
-                });
-            }
+                Data = true,
+                Success = true,
+                Message = $"Service '{serviceName}' restarted successfully"
+            });
+        }
 
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = $"Failed to restart service '{serviceName}'"
-            });
-        }
-        catch (UnauthorizedAccessException ex)
+        return StatusCode(500, new ApiResponse<bool>
         {
-            _logger.LogWarning(ex, "Unauthorized attempt to restart service {ServiceName}", serviceName);
-            return StatusCode(403, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Insufficient permissions to restart service",
-                ErrorDetails = ex.Message
-            });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error restarting service {ServiceName}", serviceName);
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Failed to restart service",
-                ErrorDetails = ex.Message
-            });
-        }
+            Success = false,
+            Message = $"Failed to restart service '{serviceName}'"
+        });
     }
 
     /// <summary>
@@ -311,37 +246,25 @@ public class ServicesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<bool>>> ReloadService(string serviceName)
     {
-        try
+        EnsureValidServiceName(serviceName);
+        var result = await _controlService.ReloadServiceAsync(serviceName);
+
+        if (result)
         {
-            var result = await _controlService.ReloadServiceAsync(serviceName);
-
-            if (result)
+            _logger.LogInformation("Service '{ServiceName}' reloaded successfully", serviceName);
+            return Ok(new ApiResponse<bool>
             {
-                _logger.LogInformation("Service '{ServiceName}' reloaded successfully", serviceName);
-                return Ok(new ApiResponse<bool>
-                {
-                    Data = true,
-                    Success = true,
-                    Message = $"Service '{serviceName}' reloaded successfully"
-                });
-            }
-
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = $"Failed to reload service '{serviceName}'"
+                Data = true,
+                Success = true,
+                Message = $"Service '{serviceName}' reloaded successfully"
             });
         }
-        catch (Exception ex)
+
+        return StatusCode(500, new ApiResponse<bool>
         {
-            _logger.LogError(ex, "Error reloading service {ServiceName}", serviceName);
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Failed to reload service",
-                ErrorDetails = ex.Message
-            });
-        }
+            Success = false,
+            Message = $"Failed to reload service '{serviceName}'"
+        });
     }
 
     /// <summary>
@@ -353,37 +276,25 @@ public class ServicesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<bool>>> EnableService(string serviceName)
     {
-        try
+        EnsureValidServiceName(serviceName);
+        var result = await _controlService.EnableServiceAsync(serviceName);
+
+        if (result)
         {
-            var result = await _controlService.EnableServiceAsync(serviceName);
-
-            if (result)
+            _logger.LogInformation("Service '{ServiceName}' enabled successfully", serviceName);
+            return Ok(new ApiResponse<bool>
             {
-                _logger.LogInformation("Service '{ServiceName}' enabled successfully", serviceName);
-                return Ok(new ApiResponse<bool>
-                {
-                    Data = true,
-                    Success = true,
-                    Message = $"Service '{serviceName}' enabled successfully"
-                });
-            }
-
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = $"Failed to enable service '{serviceName}'"
+                Data = true,
+                Success = true,
+                Message = $"Service '{serviceName}' enabled successfully"
             });
         }
-        catch (Exception ex)
+
+        return StatusCode(500, new ApiResponse<bool>
         {
-            _logger.LogError(ex, "Error enabling service {ServiceName}", serviceName);
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Failed to enable service",
-                ErrorDetails = ex.Message
-            });
-        }
+            Success = false,
+            Message = $"Failed to enable service '{serviceName}'"
+        });
     }
 
     /// <summary>
@@ -395,36 +306,37 @@ public class ServicesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<bool>>> DisableService(string serviceName)
     {
-        try
+        EnsureValidServiceName(serviceName);
+        var result = await _controlService.DisableServiceAsync(serviceName);
+
+        if (result)
         {
-            var result = await _controlService.DisableServiceAsync(serviceName);
-
-            if (result)
+            _logger.LogInformation("Service '{ServiceName}' disabled successfully", serviceName);
+            return Ok(new ApiResponse<bool>
             {
-                _logger.LogInformation("Service '{ServiceName}' disabled successfully", serviceName);
-                return Ok(new ApiResponse<bool>
-                {
-                    Data = true,
-                    Success = true,
-                    Message = $"Service '{serviceName}' disabled successfully"
-                });
-            }
-
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = $"Failed to disable service '{serviceName}'"
+                Data = true,
+                Success = true,
+                Message = $"Service '{serviceName}' disabled successfully"
             });
         }
-        catch (Exception ex)
+
+        return StatusCode(500, new ApiResponse<bool>
         {
-            _logger.LogError(ex, "Error disabling service {ServiceName}", serviceName);
-            return StatusCode(500, new ApiResponse<bool>
-            {
-                Success = false,
-                Message = "Failed to disable service",
-                ErrorDetails = ex.Message
-            });
+            Success = false,
+            Message = $"Failed to disable service '{serviceName}'"
+        });
+    }
+
+    /// <summary>
+    /// Throws <see cref="ArgumentException"/> (mapped to 400 by <c>ApiExceptionFilter</c>) when the
+    /// service name does not match the systemd unit name pattern, so malformed names never reach D-Bus.
+    /// </summary>
+    private static void EnsureValidServiceName(string serviceName)
+    {
+        var validation = ValidationHelper.ValidateServiceName(serviceName);
+        if (!validation.IsValid)
+        {
+            throw new ArgumentException(validation.ErrorMessage, nameof(serviceName));
         }
     }
 
