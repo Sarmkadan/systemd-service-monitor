@@ -18,6 +18,7 @@ public class ServiceControlService : IServiceControlService
     private readonly ISystemdConnectionService _connectionService;
     private readonly SystemdOptions _options;
     private readonly IOperationHistory _operationHistory;
+    private readonly Func<Task<ISystemdManager>> _systemdManagerFactory;
 
     private const string SystemdServiceName = "org.freedesktop.systemd1";
     private const string SystemdServicePath = "/org/freedesktop/systemd1";
@@ -55,6 +56,17 @@ public class ServiceControlService : IServiceControlService
         ISystemdConnectionService connectionService,
         SystemdOptions options,
         IOperationHistory operationHistory)
+        : this(logger, connectionService, options, operationHistory, null)
+    {
+    }
+
+    // Test seam: null means the Manager proxy comes from the D-Bus connection.
+    internal ServiceControlService(
+        ILogger<ServiceControlService> logger,
+        ISystemdConnectionService connectionService,
+        SystemdOptions options,
+        IOperationHistory operationHistory,
+        Func<Task<ISystemdManager>>? systemdManagerFactory)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(connectionService);
@@ -64,9 +76,12 @@ public class ServiceControlService : IServiceControlService
         _connectionService = connectionService;
         _options = options;
         _operationHistory = operationHistory;
+        _systemdManagerFactory = systemdManagerFactory ?? CreateDBusSystemdManagerProxy;
     }
 
-    private async Task<ISystemdManager> GetSystemdManagerProxy()
+    private Task<ISystemdManager> GetSystemdManagerProxy() => _systemdManagerFactory();
+
+    private async Task<ISystemdManager> CreateDBusSystemdManagerProxy()
     {
         var connection = await _connectionService.DBusConnectionManager.GetConnectionAsync();
         return connection.CreateProxy<ISystemdManager>(SystemdServiceName, SystemdServicePath);
@@ -253,9 +268,10 @@ public class ServiceControlService : IServiceControlService
             units.Count, maxConcurrency);
 
         using var semaphore = new SemaphoreSlim(maxConcurrency, maxConcurrency);
-        var results = new System.Collections.Concurrent.ConcurrentBag<OperationResult>();
+        // Each task writes only its own input index, so no locking is needed.
+        var results = new OperationResult?[units.Count];
 
-        var tasks = units.Select(async unitName =>
+        var tasks = units.Select(async (unitName, index) =>
         {
             await semaphore.WaitAsync(ct);
             try
@@ -264,7 +280,7 @@ public class ServiceControlService : IServiceControlService
                 try
                 {
                     var success = await RestartServiceAsync(unitName, ct);
-                    results.Add(new OperationResult
+                    results[index] = new OperationResult
                     {
                         UnitName = unitName,
                         Operation = BulkRestartOperation,
@@ -273,11 +289,11 @@ public class ServiceControlService : IServiceControlService
                         ExitCode = success ? SuccessExitCode : FailureExitCode,
                         OperationTime = startTime,
                         DurationMs = (long)(DateTime.UtcNow - startTime).TotalMilliseconds
-                    });
+                    };
                 }
                 catch (Exception ex)
                 {
-                    results.Add(new OperationResult
+                    results[index] = new OperationResult
                     {
                         UnitName = unitName,
                         Operation = BulkRestartOperation,
@@ -286,7 +302,7 @@ public class ServiceControlService : IServiceControlService
                         ExitCode = FailureExitCode,
                         OperationTime = startTime,
                         DurationMs = (long)(DateTime.UtcNow - startTime).TotalMilliseconds
-                    });
+                    };
                 }
             }
             finally
@@ -297,7 +313,8 @@ public class ServiceControlService : IServiceControlService
 
         await Task.WhenAll(tasks);
 
-        var sortedResults = results.OrderBy(r => units.IndexOf(r.UnitName)).ToList();
+        // WhenAll rethrows if any task faulted, so every slot is filled here.
+        var sortedResults = results.Select(r => r!).ToList();
         _logger.LogInformation(
             "Bulk restart completed: {Success} succeeded, {Failure} failed",
             sortedResults.Count(r => r.Success), sortedResults.Count(r => !r.Success));
