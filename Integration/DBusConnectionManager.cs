@@ -12,6 +12,7 @@ namespace SystemdServiceMonitor.Integration;
 public class DBusConnectionManager : IDisposable
 {
     private readonly ILogger<DBusConnectionManager> _logger;
+    private readonly Func<Task<Connection>> _connectionFactory;
     private Task<Connection>? _connectionTask;
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private volatile bool _disposed;
@@ -22,9 +23,27 @@ public class DBusConnectionManager : IDisposable
     private const string FailedState = "Failed";
 
     public DBusConnectionManager(ILogger<DBusConnectionManager> logger)
+        : this(logger, DefaultConnectionFactory)
+    {
+    }
+
+    /// <summary>
+    /// Creates a manager that obtains connections from <paramref name="connectionFactory"/>.
+    /// Used by tests to substitute the D-Bus connection.
+    /// </summary>
+    internal DBusConnectionManager(ILogger<DBusConnectionManager> logger, Func<Task<Connection>> connectionFactory)
     {
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(connectionFactory);
         _logger = logger;
+        _connectionFactory = connectionFactory;
+    }
+
+    private static async Task<Connection> DefaultConnectionFactory()
+    {
+        var connection = new Connection(Address.System);
+        await connection.ConnectAsync();
+        return connection;
     }
 
     /// <summary>
@@ -67,9 +86,7 @@ public class DBusConnectionManager : IDisposable
     private async Task<Connection> CreateConnectionAsync()
     {
         _logger.LogInformation("Initializing D-Bus connection to systemd");
-        var connection = new Connection(Address.System);
-        await connection.ConnectAsync();
-        return connection;
+        return await _connectionFactory();
     }
 
     /// <summary>
@@ -77,12 +94,26 @@ public class DBusConnectionManager : IDisposable
     /// The existing connection task is discarded before each attempt so that
     /// failed connection objects are not kept alive.
     /// </summary>
-    public async Task<bool> ReconnectAsync()
+    public Task<bool> ReconnectAsync() => ReconnectAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Attempts to reconnect to D-Bus with exponential backoff retry logic, stopping early when
+    /// <paramref name="cancellationToken"/> is cancelled, including while waiting between attempts.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the reconnection and its backoff delays.</param>
+    /// <returns>
+    /// <see langword="true"/> if a connection was re-established; <see langword="false"/> if the
+    /// manager is disposed or all <c>MaxReconnectAttempts</c> attempts failed.
+    /// </returns>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled.</exception>
+    public async Task<bool> ReconnectAsync(CancellationToken cancellationToken)
     {
         if (_disposed)
         {
             return false;
         }
+
+        _reconnectAttempts = 0;
 
         for (int attempt = 0; attempt < MaxReconnectAttempts; attempt++)
         {
@@ -92,7 +123,7 @@ public class DBusConnectionManager : IDisposable
                     attempt + 1, MaxReconnectAttempts);
 
                 // Dispose and clear the old connection before attempting a new one.
-                await _connectionLock.WaitAsync();
+                await _connectionLock.WaitAsync(cancellationToken);
                 try
                 {
                     if (_connectionTask is { IsCompletedSuccessfully: true })
@@ -111,15 +142,21 @@ public class DBusConnectionManager : IDisposable
                 _logger.LogInformation("Successfully reconnected to D-Bus");
                 return true;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("D-Bus reconnection cancelled");
+                throw;
+            }
             catch (Exception ex)
             {
+                _reconnectAttempts++;
                 _logger.LogWarning(ex, "Reconnection attempt {Attempt} failed", attempt + 1);
 
                 if (attempt < MaxReconnectAttempts - 1)
                 {
                     // Exponential backoff: 1s, 2s, 4s, 8s, 16s
                     var delayMs = ReconnectDelayMs * (int)Math.Pow(2, attempt);
-                    await Task.Delay(delayMs);
+                    await Task.Delay(delayMs, cancellationToken);
                 }
             }
         }
